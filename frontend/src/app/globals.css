@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "KitchenSans";
+  src: url("/fonts/NotoSans-Regular.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "KitchenSans";
+  src: url("/fonts/NotoSans-Bold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --color-paper: #efeae0;
+  --color-surface: #ffffff;
+  --color-ink: #13221d;
+  --color-muted: #55655e;
+  --color-line: #d9d4c8;
+  --color-navy: #0f362f;
+  --color-blue: #1c6b59;
+  --color-blue-soft: #dff0e9;
+  --color-accent: #d96f24;
+  --color-accent-soft: #fae9d7;
+  --color-safe: #187d52;
+  --color-warn: #b97d0b;
+  --color-danger: #bf322b;
+  --font-sans: "KitchenSans", "Segoe UI", system-ui, sans-serif;
+}
+
+html {
+  background-color: #efeae0;
+  color: var(--color-ink);
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+  min-height: 100vh;
+  background: transparent;
+}
+
+.kc-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(155deg, #f6f2e9 0%, #ede6d8 52%, #e5ebe6 100%);
+}
+
+.kc-backdrop-mesh {
+  position: absolute;
+  inset: -8%;
+  background:
+    radial-gradient(60% 48% at 8% 0%, rgba(15, 68, 57, 0.21) 0%, rgba(28, 107, 89, 0.08) 46%, transparent 74%),
+    radial-gradient(50% 44% at 94% 5%, rgba(217, 111, 36, 0.22) 0%, rgba(242, 165, 65, 0.09) 45%, transparent 72%),
+    radial-gradient(48% 42% at 24% 58%, rgba(255, 253, 248, 0.78) 0%, transparent 70%),
+    radial-gradient(58% 48% at 88% 96%, rgba(15, 54, 47, 0.17) 0%, rgba(28, 107, 89, 0.06) 48%, transparent 74%);
+}
+
+.kc-backdrop-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(15, 54, 47, 0.048) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 54, 47, 0.048) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse 92% 84% at 50% 30%, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.25) 75%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 92% 84% at 50% 30%, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.25) 75%, transparent 100%);
+}
+
+.kc-backdrop-contours {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.kc-backdrop-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.036;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 220px 220px;
+}
+
+.kc-auth-hero {
+  background:
+    radial-gradient(68% 54% at 88% 12%, rgba(242, 165, 65, 0.28) 0%, rgba(217, 111, 36, 0.1) 42%, transparent 72%),
+    radial-gradient(62% 58% at 12% 92%, rgba(31, 128, 104, 0.34) 0%, transparent 68%),
+    linear-gradient(155deg, #071d19 0%, #0e352d 50%, #09211d 100%);
+}
+
+.kc-auth-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.kc-topbar {
+  background:
+    radial-gradient(40% 180% at 92% 0%, rgba(242, 165, 65, 0.22) 0%, transparent 65%),
+    linear-gradient(95deg, #0b2923 0%, #113c34 55%, #0d3029 100%);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-blue);
+  outline-offset: 2px;
+}
+
+@utility field {
+  @apply min-h-12 w-full rounded-lg border border-line/90 bg-white/95 px-3 py-2 text-[15px] text-ink shadow-[inset_0_1px_2px_rgba(15,42,36,0.04)] outline-none transition-[border-color,box-shadow,background-color] duration-150 focus:border-blue focus:bg-white focus:ring-3 focus:ring-blue/15;
+}
+@utility label {
+  @apply mb-1 block text-xs font-semibold tracking-wide text-muted;
+}
+@utility btn {
+  @apply inline-flex min-h-12 items-center justify-center gap-2 rounded-lg px-4 py-2 text-[15px] font-medium transition-[background-color,color,border-color,box-shadow,transform] duration-150 active:translate-y-px disabled:pointer-events-none disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-gradient-to-b from-[#164b41] to-[#0f362f] text-white shadow-[0_1px_2px_rgba(10,36,30,0.22),0_6px_14px_-6px_rgba(15,54,47,0.45)] hover:from-[#1c5c50] hover:to-[#134239];
+}
+@utility btn-accent {
+  @apply btn bg-gradient-to-b from-[#e47d31] to-[#cf651d] text-white shadow-[0_1px_2px_rgba(120,50,10,0.2),0_6px_14px_-6px_rgba(217,111,36,0.48)] hover:brightness-105;
+}
+@utility btn-quiet {
+  @apply btn border border-line/90 bg-white/90 text-ink shadow-[0_1px_2px_rgba(15,42,36,0.04)] hover:border-blue/60 hover:bg-white hover:text-blue;
+}
+@utility btn-danger {
+  @apply btn text-danger hover:bg-danger/10;
+}
+@utility panel {
+  @apply rounded-xl border border-[#143e36]/12 bg-white/88 shadow-[0_1px_2px_rgba(15,42,36,0.04),0_12px_30px_-16px_rgba(15,42,36,0.14)] ring-1 ring-inset ring-white/75 backdrop-blur-md;
+}
+@utility error {
+  @apply rounded-lg border border-danger/20 bg-danger/10 px-3.5 py-2.5 text-sm font-medium text-danger;
+}
+@utility ok {
+  @apply rounded-lg border border-safe/20 bg-safe/10 px-3.5 py-2.5 text-sm font-medium text-safe;
+}
+@utility th {
+  @apply bg-[#f4efe4]/80 px-3.5 py-2.5 text-left text-[11px] font-semibold tracking-wider text-muted uppercase;
+}
+@utility td {
+  @apply border-t border-line/70 px-3.5 py-2.5;
+}
+
+tbody tr {
+  transition: background-color 140ms ease;
+}
+
+tbody tr:hover {
+  background-color: rgba(223, 240, 233, 0.34);
+}
+
+@keyframes kc-enter {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
+.enter-once { animation: kc-enter 380ms cubic-bezier(.2,.7,.2,1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+@media print {
+  .no-print, .kc-backdrop { display: none !important; }
+  html, body { background: #fff !important; }
+  .panel { border-color: #ccc; box-shadow: none; background: #fff; break-inside: avoid; }
+}

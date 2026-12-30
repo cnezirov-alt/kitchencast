@@ -1,0 +1,12 @@
+node_modules/
+.next/
+__pycache__/
+.venv/
+.env
+*.pyc
+*.tsbuildinfo
+.pytest_cache/
+models/
+
+# Third-party dataset, download it yourself (see README)
+data/*.csv

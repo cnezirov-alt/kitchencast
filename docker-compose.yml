@@ -1,0 +1,69 @@
+# KitchenCast: Oracle Database 23ai Free + FastAPI + Next.js
+name: kitchencast
+
+services:
+  oracle:
+    image: gvenzl/oracle-free:23-slim
+    container_name: kitchencast-oracle
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-OracleAdmin123}
+      APP_USER: ${DB_USER:-KITCHENAPP}
+      APP_USER_PASSWORD: ${DB_PASSWORD:-KitchenApp123}
+    ports:
+      - "1522:1521"
+    volumes:
+      - oradata:/opt/oracle/oradata
+      - ./database/init:/container-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  api:
+    build: ./backend
+    container_name: kitchencast-api
+    restart: on-failure
+    depends_on:
+      oracle:
+        condition: service_healthy
+    environment:
+      DB_DSN: oracle:1521/FREEPDB1
+      DB_USER: ${DB_USER:-KITCHENAPP}
+      DB_PASSWORD: ${DB_PASSWORD:-KitchenApp123}
+      JWT_SECRET: ${JWT_SECRET:-change-me-local-demo-secret}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      BUSINESS_DATE: ${BUSINESS_DATE:-2025-01-02}
+      SQL_DIR: /database
+      DATA_DIR: /data
+      MODEL_DIR: /models
+    volumes:
+      - ./database:/database:ro
+      - ./data:/data:ro
+      - models:/models
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
+    container_name: kitchencast-web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3002:3000"
+
+volumes:
+  oradata:
+  models:
