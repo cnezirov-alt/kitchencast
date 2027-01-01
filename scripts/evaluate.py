@@ -15,20 +15,23 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.engine import forecast as fc  # noqa: E402
 
 PERIODS = 6
-BASELINES = {"dish": ["dish"], "dish+slot": ["dish", "meal_slot"], "dish+type": ["dish", "restaurant_type"],
-             "dish+slot+type": ["dish", "meal_slot", "restaurant_type"]}
+# The last one uses most of what the model knows, so it is the fair comparison.
+BASELINES = {"dish": ["dish"], "dish+slot": ["dish", "meal_slot"],
+             "dish+promo": ["dish", "is_promotion"],
+             "dish+slot+day+promo": ["dish", "meal_slot", "dow", "is_promotion"]}
 
 
 def average(train: pd.DataFrame, test: pd.DataFrame, keys: list[str]) -> pd.Series:
-    values = train.groupby(keys)["quantity"].mean().rename("value").reset_index()
-    return test.merge(values, on=keys, how="left")["value"].fillna(train["quantity"].mean())
+    values = train.groupby(keys)["quantity"].median().rename("value").reset_index()
+    return test.merge(values, on=keys, how="left")["value"].fillna(train["quantity"].median())
 
 
 def score(path: str, back: int) -> dict:
     df = fc.load_kaggle_csv(path)
     end = df["date"].max() + pd.Timedelta(days=1 - fc.HOLDOUT_DAYS * back)
     model, hold = fc.fit(df[df["date"] < end], end, "evaluate")
-    train = df[df["date"] < hold["date"].min()]
+    hold = fc.add_calendar(hold)
+    train = fc.add_calendar(df[df["date"] < hold["date"].min()])
     row = {"from": hold["date"].min().date(), "to": hold["date"].max().date(), "rows": len(hold),
            "model": model.metrics["wmape"], "coverage": model.metrics["coverage"]}
     for name, keys in BASELINES.items():
@@ -43,7 +46,7 @@ def main() -> None:
     numbers = list(table.columns[3:])
     table.loc[len(table)] = ["mean", "", int(table["rows"].sum()), *table[numbers].mean()]
     table[numbers] = table[numbers].map("{:.1%}".format)
-    print("wMAPE (lower is better); coverage target 80%; the last four columns are simple averages")
+    print("wMAPE (lower is better); coverage target 80%; the last four columns are group medians")
     print(table.to_string(index=False))
 
 
