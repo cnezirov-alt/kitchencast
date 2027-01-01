@@ -1,12 +1,11 @@
-"""Measure the forecast on the last 14 days without the leaked input.
+"""Measure the forecast on six separate 14-day periods and compare it with simple averages.
 
-In training data `confirmed_covers` is derived from the quantity sold in the same
-meal slot, so a score measured with it is far too good. This script replaces it
-with a constant and compares the model with simple baselines on the same days.
+For each period the model is trained only on earlier days.
 
 Usage: python scripts/evaluate.py [path/to/restaurant_sales_data.csv]
 """
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -15,27 +14,37 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.engine import forecast as fc  # noqa: E402
 
+PERIODS = 6
+BASELINES = {"dish": ["dish"], "dish+slot": ["dish", "meal_slot"], "dish+type": ["dish", "restaurant_type"],
+             "dish+slot+type": ["dish", "meal_slot", "restaurant_type"]}
 
-def baseline(train: pd.DataFrame, test: pd.DataFrame, keys: list[str]) -> float:
-    means = train.groupby(keys)["quantity"].mean().rename("mean").reset_index()
-    guess = test.merge(means, on=keys, how="left")["mean"].fillna(train["quantity"].mean())
-    return fc.wmape(test["quantity"], guess)
+
+def average(train: pd.DataFrame, test: pd.DataFrame, keys: list[str]) -> pd.Series:
+    values = train.groupby(keys)["quantity"].mean().rename("value").reset_index()
+    return test.merge(values, on=keys, how="left")["value"].fillna(train["quantity"].mean())
+
+
+def score(path: str, back: int) -> dict:
+    df = fc.load_kaggle_csv(path)
+    end = df["date"].max() + pd.Timedelta(days=1 - fc.HOLDOUT_DAYS * back)
+    model, hold = fc.fit(df[df["date"] < end], end, "evaluate")
+    train = df[df["date"] < hold["date"].min()]
+    row = {"from": hold["date"].min().date(), "to": hold["date"].max().date(), "rows": len(hold),
+           "model": model.metrics["wmape"], "coverage": model.metrics["coverage"]}
+    for name, keys in BASELINES.items():
+        row[name] = fc.wmape(hold["quantity"], average(train, hold, keys))
+    return row
 
 
 def main() -> None:
-    path = sys.argv[1] if len(sys.argv) > 1 else ROOT / "data" / "restaurant_sales_data.csv"
-    df = fc.load_kaggle_csv(path)
-    df["confirmed_covers"] = 30.0
-    end = df["date"].max() + pd.Timedelta(days=1)
-    model, hold = fc.fit(df, end, "evaluate")
-    train = df[df["date"] < hold["date"].min()]
-    print(f"held-out days: {hold['date'].min().date()} to {hold['date'].max().date()}, {len(hold)} rows")
-    print(f"model wMAPE:                      {model.metrics['wmape']:.1%}")
-    print(f"P10-P90 coverage:                 {model.metrics['coverage']:.1%}")
-    print(f"baseline, dish average:           {baseline(train, hold, ['dish']):.1%}")
-    print(f"baseline, dish and restaurant type: {baseline(train, hold, ['dish', 'restaurant_type']):.1%}")
-    print(f"baseline, dish and meal slot:     {baseline(train, hold, ['dish', 'meal_slot']):.1%}")
-    print(f"baseline, restaurant and slot:    {baseline(train, hold, ['restaurant_ref', 'meal_slot']):.1%}")
+    path = str(sys.argv[1] if len(sys.argv) > 1 else ROOT / "data" / "restaurant_sales_data.csv")
+    with ProcessPoolExecutor(max_workers=3) as pool:
+        table = pd.DataFrame(pool.map(score, [path] * PERIODS, range(PERIODS)))
+    numbers = list(table.columns[3:])
+    table.loc[len(table)] = ["mean", "", int(table["rows"].sum()), *table[numbers].mean()]
+    table[numbers] = table[numbers].map("{:.1%}".format)
+    print("wMAPE (lower is better); coverage target 80%; the last four columns are simple averages")
+    print(table.to_string(index=False))
 
 
 if __name__ == "__main__":

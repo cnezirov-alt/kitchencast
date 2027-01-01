@@ -10,19 +10,29 @@ KitchenCast forecasts how many portions of each dish a restaurant will sell and 
 | Item | Value |
 |---|---|
 | Model | One global LightGBM model with quantile outputs (P10, P50, P90) |
-| Inputs | Restaurant, dish, meal slot, weekday, month, weather, event, promotion, price |
+| Inputs | Restaurant, dish, meal slot, weekday, month, weather, event, promotion |
 | Data | Public Kaggle restaurant sales data: 50 restaurants, 14 dishes |
-| Split | Last 14 days held out, 45 days before them used to calibrate the intervals |
-| Error (wMAPE) on held-out days | 28.2%, against 38.0% for a simple per-dish average |
-| P10–P90 interval coverage | 78.0% (target 80%) |
+| Test | Six separate 14-day periods, October 2024 to January 2025 (2,211 rows). Each time the model is trained only on earlier days, and the 31 days before the test period are used to calibrate the interval |
+
+| Average over the six periods | Error (wMAPE) | P10–P90 coverage (target 80%) |
+|---|---|---|
+| Model | 29.7% | 79.4% |
+| Best simple average (dish and meal slot) | 40.9% | |
+| Average per dish | 41.7% | |
+
+The model beats every simple average in all six periods. Its error is between 27.1% and 31.1%.
 
 Reproduce these numbers with `python scripts/evaluate.py`.
+
+### Target leakage, found and fixed
+
+The first version reported an error of about 9%. That was target leakage: the sales data has no booking numbers, so the input `confirmed_covers` had been calculated from the quantity sold in the same meal slot, which is almost the answer itself. The input is now removed from the model. Price was removed too: the training prices are from another market and the price of a future day is not known. Bookings entered by the chef still raise or lower the plan, through a separate rule. Two tests in `backend/tests/test_engine.py` fail if the leak comes back.
 
 A newly trained model replaces the active one only if its held-out error is not worse. The code is in `backend/app/engine/forecast.py`.
 
 ## Stack
 
-FastAPI, LightGBM, pandas, Oracle Database 23ai Free, Next.js (TypeScript), Docker Compose. The backend has 35 test functions in `backend/tests`.
+FastAPI, LightGBM, pandas, Oracle Database 23ai Free, Next.js (TypeScript), Docker Compose. The backend has 37 test functions in `backend/tests`.
 
 ## Run
 
@@ -39,8 +49,9 @@ The passwords in `docker-compose.yml` and `.env.example` are for the local demo 
 
 ## Limits
 
-- **Known problem: target leakage in the app's own score.** The training data has no real booking numbers, so `confirmed_covers` is derived from the quantity sold in the same meal slot. A score measured with this input is far too good (about 9%). `scripts/evaluate.py` replaces it with a constant, and the numbers above come from that script. The app still trains with the input; removing it is the next step.
-
+- After the model, the app adjusts the plan with hand-set rules for location, holidays and bookings. The scores above are for the model alone; the rules have not been tested against real sales.
+- The booking rule assumes 35 bookings per 100 portions. This number is an assumption, not a measurement.
+- The weather in the test is the weather that was recorded, not a forecast, so real errors are probably higher.
 - The data comes from another market. Dish names are mapped to local ones for the demo, so the numbers do not describe real restaurants in Baku.
 - Suppliers, phone numbers and stock levels are invented demo data.
 
