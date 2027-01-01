@@ -119,17 +119,57 @@ def train_version(db: Session, version: str, end: date) -> tuple[fc.Models, pd.D
 
 
 def _refresh_forecasts(db: Session, restaurant: Restaurant, mv: ModelVersion) -> None:
-    """Replace forecasts that were stored by the old form of a rebuilt model. Chef overrides are kept."""
-    old = db.scalars(select(DemandForecast).join(Dish).where(
-        Dish.restaurant_id == restaurant.id, DemandForecast.model_id == mv.id)).all()
-    backtests = [f for f in old if (f.features or {}).get("backtest")]
-    for f in backtests:
-        db.delete(f)
+    """Recalculate stored forecasts after the active model was rebuilt.
+
+    Rows are updated in place, so actual sales, stock-out flags and chef overrides are kept.
+    """
+    rows = db.execute(select(DemandForecast, Dish.name).join(Dish)
+                      .where(Dish.restaurant_id == restaurant.id)).all()
+    today = stock.business_date()
+    future_days = sorted({f.forecast_date for f, _ in rows if f.forecast_date >= today})
+    past = [(f, name) for f, name in rows
+            if f.forecast_date < today and (f.features or {}).get("backtest")]
+    if past:
+        context = {(r.dish_id, r.sale_date, r.meal_slot): r for r in db.execute(
+            select(SalesRecord.dish_id, SalesRecord.sale_date, SalesRecord.meal_slot,
+                   func.max(SalesRecord.special_event).label("event"),
+                   func.max(SalesRecord.is_promotion).label("promotion"))
+            .join(Dish, Dish.id == SalesRecord.dish_id).where(Dish.restaurant_id == restaurant.id)
+            .group_by(SalesRecord.dish_id, SalesRecord.sale_date, SalesRecord.meal_slot))}
+        frame = []
+        for f, name in past:
+            sale = context.get((f.dish_id, f.forecast_date, f.meal_slot))
+            frame.append({"date": pd.Timestamp(f.forecast_date), "restaurant_type": restaurant.restaurant_type,
+                          "restaurant_ref": ref_of(restaurant.source_ref, restaurant.id), "dish": name,
+                          "meal_slot": f.meal_slot, "weather": f.features.get("weather") or "SUNNY",
+                          "special_event": int(bool(sale and sale.event)),
+                          "is_promotion": int(bool(sale and sale.promotion))})
+        p10, p50, p90, _ = fc.predict(load_models(mv.version), pd.DataFrame(frame))
+        now = datetime.now(timezone.utc)
+        for i, (f, _) in enumerate(past):
+            zone, mult = f.features.get("location_zone"), 1.0
+            if zone:
+                mult = zones.zone_multiplier(zone, f.forecast_date, f.meal_slot, frame[i]["weather"],
+                                             az_calendar.day_event(f.forecast_date))
+            f.p10_portions, f.p50_portions, f.p90_portions = (
+                max(0, int(round(float(p[i]) * mult))) for p in (p10, p50, p90))
+            f.model_id, f.generated_at = mv.id, now
     db.flush()
-    if backtests and store_backtest(db, restaurant) == 0:
-        backfill_imported_accuracy(db, restaurant)
-    if len(old) > len(backtests):
-        generate(db, restaurant, stock.business_date())
+    for day in future_days:
+        generate(db, restaurant, day, 1)
+
+
+def _clear_outdated_scores(db: Session, restaurant_id: str) -> None:
+    """Scores of old versions that used other inputs cannot be compared with the active model."""
+    for old in db.scalars(select(ModelVersion).where(ModelVersion.restaurant_id == restaurant_id,
+                                                     ModelVersion.is_active == 0)):
+        try:
+            outdated = not _compatible(load_models(old.version))
+        except Exception:  # files are gone: nothing to check, keep the stored score
+            outdated = False
+        if outdated:
+            old.wmape = old.coverage = None
+            old.metrics = {"note": "Scored with inputs that are no longer used"}
 
 
 def ensure_model(db: Session, restaurant: Restaurant) -> ModelVersion:
@@ -161,6 +201,8 @@ def ensure_model(db: Session, restaurant: Restaurant) -> ModelVersion:
             mv.metrics = metrics
             db.flush()
             _refresh_forecasts(db, restaurant, mv)
+            _clear_outdated_scores(db, restaurant.id)
+            db.flush()
         return mv
     manifest = model_dir() / "v1" / "manifest.json"
     m = None
@@ -198,7 +240,8 @@ def retrain(db: Session, restaurant: Restaurant) -> dict:
     m, hold, digest = train_version(db, version, end)
     metrics = dict(m.metrics)
     metrics["restaurant"] = _restaurant_metrics(hold, ref_of(restaurant.source_ref, restaurant.id))
-    ok = fc.passes_gate(metrics, {"wmape": active.wmape})
+    # the database column keeps fewer decimals than the metrics, so compare like with like
+    ok = fc.passes_gate(metrics, {"wmape": (active.metrics or {}).get("wmape", active.wmape)})
     mv = ModelVersion(restaurant_id=restaurant.id, version=version, train_rows=m.train_rows,
                       wmape=metrics.get("wmape"), coverage=metrics.get("coverage"), is_active=False,
                       status="CANDIDATE", artifact_sha256=digest, metrics=metrics)

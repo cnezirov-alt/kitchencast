@@ -59,3 +59,8 @@ def ensure_demo(engine: Engine) -> None:
                          mv.version, r.name, mv.wmape, mv.coverage, n)
             planning.ensure_auto_inputs(db, r, get_settings().business_date, planning.HORIZON_DAYS)
             db.commit()
+        # after an update, rebuild outdated models before anyone sees their old scores
+        for r in db.scalars(select(Restaurant).where(Restaurant.deleted_at.is_(None))).all():
+            if planning.active_model(db, r.id) is not None:
+                planning.ensure_model(db, r)
+                db.commit()
