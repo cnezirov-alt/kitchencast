@@ -32,14 +32,19 @@ CSV_TYPE_MAP = {"Kopitiam": "Tea House"}
 
 ALPHAS = {"p10": 0.1, "p50": 0.5, "p90": 0.9}
 CATEGORICAL = ["restaurant_type", "restaurant_ref", "dish", "meal_slot", "weather"]
-NUMERIC = ["dow", "month", "special_event", "is_promotion", "unit_price", "confirmed_covers"]
+NUMERIC = ["dow", "month", "special_event", "is_promotion"]
 FEATURES = CATEGORICAL + NUMERIC
+# Left out on purpose: bookings (the training value was calculated from the sales themselves) and price
+# (training prices are from another market, and the price of a future day is not known).
 PARAMS = {
     "learning_rate": 0.05, "num_leaves": 15, "min_data_in_leaf": 15, "feature_fraction": 0.9,
     "bagging_fraction": 0.9, "bagging_freq": 1, "lambda_l2": 1.0, "verbose": -1,
     "seed": 42, "deterministic": True, "force_row_wise": True, "num_threads": 1,
 }
 ROUNDS = 400
+# The sales data has no bookings. Planning assumes that a usual slot has 35 bookings per 100 portions.
+# This is used only to judge a number the chef enters, never as a model input.
+COVERS_PER_PORTION = 0.35
 CAL_DAYS, HOLDOUT_DAYS, TARGET_COVERAGE = 45, 14, 0.80
 SLOTS = ("BREAKFAST", "LUNCH", "DINNER")
 WEATHER = ("SUNNY", "CLOUDY", "RAINY")
@@ -61,21 +66,16 @@ def load_kaggle_csv(path: str | Path) -> pd.DataFrame:
     })
     df = df[df["meal_slot"].isin(SLOTS) & df["weather"].isin(WEATHER) & (df["quantity"] >= 0)]
     keys = ["date", "restaurant_ref", "restaurant_type", "dish", "meal_slot"]
-    agg = (df.groupby(keys, as_index=False)
-             .agg(quantity=("quantity", "sum"), unit_price=("unit_price", "mean"),
-                  special_event=("special_event", "max"), is_promotion=("is_promotion", "max"),
-                  weather=("weather", "first")))
-    slot_tot = agg.groupby(["date", "restaurant_ref", "meal_slot"])["quantity"].transform("sum")
-    agg["confirmed_covers"] = np.round(slot_tot * 0.35).astype(float)
-    return agg
+    return (df.groupby(keys, as_index=False)
+              .agg(quantity=("quantity", "sum"), unit_price=("unit_price", "mean"),
+                   special_event=("special_event", "max"), is_promotion=("is_promotion", "max"),
+                   weather=("weather", "first")))
 
 
 def add_calendar(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     out["dow"] = out["date"].dt.dayofweek
     out["month"] = out["date"].dt.month
-    if "confirmed_covers" not in out:
-        out["confirmed_covers"] = 30.0
     return out
 
 
@@ -91,8 +91,6 @@ class Models:
 
     def frame(self, df: pd.DataFrame) -> pd.DataFrame:
         X = add_calendar(df) if "dow" not in df else df.copy()
-        if "confirmed_covers" not in X:
-            X["confirmed_covers"] = 30.0
         for c in CATEGORICAL:
             X[c] = pd.Categorical(X[c].astype(str), categories=self.categories[c])
         for c in NUMERIC:
@@ -113,14 +111,18 @@ def _categories(df: pd.DataFrame) -> dict[str, list]:
 
 
 def _baselines(df: pd.DataFrame) -> dict[str, float]:
+    """Usual number of bookings per restaurant, restaurant type and meal slot, from past sales."""
     out: dict[str, float] = {}
-    if "confirmed_covers" not in df or df.empty:
+    if df.empty:
         return out
-    for (ref, slot), val in df.groupby([df["restaurant_ref"].astype(str), "meal_slot"])["confirmed_covers"].median().items():
+    totals = (df.assign(restaurant_ref=df["restaurant_ref"].astype(str))
+                .groupby(["date", "restaurant_ref", "restaurant_type", "meal_slot"], as_index=False)["quantity"].sum())
+    totals["covers"] = totals["quantity"] * COVERS_PER_PORTION
+    for (ref, slot), val in totals.groupby(["restaurant_ref", "meal_slot"])["covers"].median().items():
         out[f"ref:{ref}:{slot}"] = round(float(val), 1)
-    for (rt, slot), val in df.groupby(["restaurant_type", "meal_slot"])["confirmed_covers"].median().items():
+    for (rt, slot), val in totals.groupby(["restaurant_type", "meal_slot"])["covers"].median().items():
         out[f"type:{rt}:{slot}"] = round(float(val), 1)
-    for slot, val in df.groupby("meal_slot")["confirmed_covers"].median().items():
+    for slot, val in totals.groupby("meal_slot")["covers"].median().items():
         out[f"slot:{slot}"] = round(float(val), 1)
     return out
 

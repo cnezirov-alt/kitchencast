@@ -7,7 +7,6 @@ import threading
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-import numpy as np
 import pandas as pd
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, text, update
@@ -44,16 +43,13 @@ def own_sales_frame(db: Session, after: date) -> pd.DataFrame:
     ).all()
     if not rows:
         return pd.DataFrame()
-    df = pd.DataFrame([{
+    return pd.DataFrame([{
         "date": pd.Timestamp(r.sale_date), "restaurant_ref": ref_of(r.source_ref, r.id),
         "restaurant_type": r.restaurant_type, "dish": r.name, "meal_slot": r.meal_slot,
         "quantity": float(r.quantity), "unit_price": float(r.unit_price or r.menu_price),
         "special_event": int(r.special_event or 0), "is_promotion": int(r.is_promotion or 0),
         "weather": r.weather or "SUNNY",
     } for r in rows])
-    slot_tot = df.groupby(["date", "restaurant_ref", "meal_slot"])["quantity"].transform("sum")
-    df["confirmed_covers"] = np.round(slot_tot * 0.35).astype(float)
-    return df
 
 
 def ref_of(source_ref: int | None, restaurant_id: str) -> str:
@@ -75,7 +71,7 @@ def model_dir():
 
 def _compatible(m: fc.Models) -> bool:
     b = m.boosters.get("p50")
-    return b is not None and b.num_feature() == len(fc.FEATURES) and bool(m.baseline_covers)
+    return b is not None and b.feature_name() == fc.FEATURES and bool(m.baseline_covers)
 
 
 def load_models(version: str) -> fc.Models:
@@ -122,6 +118,20 @@ def train_version(db: Session, version: str, end: date) -> tuple[fc.Models, pd.D
     return m, hold, digest
 
 
+def _refresh_forecasts(db: Session, restaurant: Restaurant, mv: ModelVersion) -> None:
+    """Replace forecasts that were stored by the old form of a rebuilt model. Chef overrides are kept."""
+    old = db.scalars(select(DemandForecast).join(Dish).where(
+        Dish.restaurant_id == restaurant.id, DemandForecast.model_id == mv.id)).all()
+    backtests = [f for f in old if (f.features or {}).get("backtest")]
+    for f in backtests:
+        db.delete(f)
+    db.flush()
+    if backtests and store_backtest(db, restaurant) == 0:
+        backfill_imported_accuracy(db, restaurant)
+    if len(old) > len(backtests):
+        generate(db, restaurant, stock.business_date())
+
+
 def ensure_model(db: Session, restaurant: Restaurant) -> ModelVersion:
     mv = active_model(db, restaurant.id)
     if mv is not None:
@@ -133,12 +143,16 @@ def ensure_model(db: Session, restaurant: Restaurant) -> ModelVersion:
                     needs_rebuild = True
             except Exception:
                 needs_rebuild = True
-        if needs_rebuild:
+        rebuilt_elsewhere = not needs_rebuild and hashlib.sha256(mp.read_bytes()).hexdigest() != mv.artifact_sha256
+        if needs_rebuild or rebuilt_elsewhere:
             end = (mv.metrics or {}).get("end") or get_settings().business_date.isoformat()
-            log.warning("Rebuilding model %s for updated feature schema", mv.version)
-            with _lock:
-                _cache.pop(mv.version, None)
-            m, _, digest = train_version(db, mv.version, date.fromisoformat(end))
+            if needs_rebuild:
+                log.warning("Rebuilding model %s for updated feature schema", mv.version)
+                with _lock:
+                    _cache.pop(mv.version, None)
+                m, _, digest = train_version(db, mv.version, date.fromisoformat(end))
+            else:  # restaurants share model files: another one has already rebuilt this version
+                m, digest = load_models(mv.version), hashlib.sha256(mp.read_bytes()).hexdigest()
             metrics = dict(m.metrics)
             metrics["restaurant"] = restaurant_holdout(m, ref_of(restaurant.source_ref, restaurant.id))
             mv.wmape = metrics.get("wmape")
@@ -146,6 +160,7 @@ def ensure_model(db: Session, restaurant: Restaurant) -> ModelVersion:
             mv.artifact_sha256 = digest
             mv.metrics = metrics
             db.flush()
+            _refresh_forecasts(db, restaurant, mv)
         return mv
     manifest = model_dir() / "v1" / "manifest.json"
     m = None
@@ -557,7 +572,6 @@ def backfill_imported_accuracy(db: Session, restaurant: Restaurant) -> int:
     zone = restaurant.location_zone or "TOURIST"
     frame_rows = []
     for r in mine:
-        base_cov = m.cover_baseline(rref, restaurant.restaurant_type, r.meal_slot)
         w_val = r.weather or "SUNNY"
         ev = az_calendar.day_event(r.sale_date)
         z_mult = zones.zone_multiplier(zone, r.sale_date, r.meal_slot, w_val, ev)
@@ -565,7 +579,7 @@ def backfill_imported_accuracy(db: Session, restaurant: Restaurant) -> int:
             "date": pd.Timestamp(r.sale_date), "restaurant_type": restaurant.restaurant_type,
             "restaurant_ref": rref, "dish": r.name, "meal_slot": r.meal_slot,
             "weather": w_val, "special_event": int(bool(r.ev)), "is_promotion": int(bool(r.pr)),
-            "unit_price": float(r.menu_price), "confirmed_covers": base_cov,
+            "unit_price": float(r.menu_price),
             "_dish_id": r.dish_id, "_actual": int(r.qty or 0), "_so": bool(r.so), "_z": z_mult,
         })
     frame = pd.DataFrame(frame_rows)

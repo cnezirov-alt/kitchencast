@@ -88,6 +88,47 @@ def test_gate():
     assert not forecast.passes_gate({"wmape": 0.4, "coverage": 0.8}, {"wmape": 0.35})
 
 
+def _small_sales() -> pd.DataFrame:
+    rng = np.random.default_rng(0)
+    rows = [{"date": pd.Timestamp("2024-09-01") + pd.Timedelta(days=d), "restaurant_ref": ref,
+             "restaurant_type": "Cafe", "dish": dish, "meal_slot": slot, "weather": "SUNNY",
+             "special_event": 0, "is_promotion": 0, "unit_price": 10.0, "quantity": float(rng.integers(20, 80))}
+            for d in range(90) for ref in ("1", "2") for dish in ("A", "B") for slot in ("LUNCH", "DINNER")]
+    return pd.DataFrame(rows)
+
+
+def _as_csv(df: pd.DataFrame, path: Path) -> Path:
+    pd.DataFrame({
+        "date": df["date"].dt.strftime("%m/%d/%Y"), "restaurant_id": df["restaurant_ref"],
+        "restaurant_type": df["restaurant_type"], "menu_item_name": df["dish"],
+        "meal_type": df["meal_slot"].str.title(), "quantity_sold": df["quantity"],
+        "actual_selling_price": df["unit_price"], "special_event": "FALSE", "has_promotion": "FALSE",
+        "weather_condition": "Sunny",
+    }).to_csv(path, index=False)
+    return path
+
+
+def test_forecast_does_not_see_the_sales_it_is_scored_on(tmp_path):
+    df = _small_sales()
+    end = df["date"].max() + pd.Timedelta(days=1)
+    changed = df.copy()
+    last_days = changed["date"] >= end - pd.Timedelta(days=forecast.HOLDOUT_DAYS)
+    changed.loc[last_days, "quantity"] *= 10
+    _, hold = forecast.fit(forecast.load_kaggle_csv(_as_csv(df, tmp_path / "a.csv")), end, "a")
+    _, hold_changed = forecast.fit(forecast.load_kaggle_csv(_as_csv(changed, tmp_path / "b.csv")), end, "b")
+    assert hold_changed["quantity"].sum() == pytest.approx(hold["quantity"].sum() * 10)
+    for col in ("p10", "p50", "p90"):
+        assert (hold[col].to_numpy() == hold_changed[col].to_numpy()).all()
+
+
+def test_bookings_are_not_a_model_input_but_keep_a_usual_level():
+    df = _small_sales()
+    assert not {"confirmed_covers", "unit_price"} & set(forecast.FEATURES)
+    m = forecast.train(df, "t")
+    lunch = df[(df["restaurant_ref"] == "1") & (df["meal_slot"] == "LUNCH")].groupby("date")["quantity"].sum()
+    assert m.cover_baseline("1", "Cafe", "LUNCH") == pytest.approx(lunch.median() * forecast.COVERS_PER_PORTION, abs=0.1)
+
+
 @pytest.mark.skipif(not DATA.exists(), reason="Kaggle file not present")
 def test_model_on_kaggle_data_beats_naive_mean_and_round_trips(tmp_path):
     df = forecast.load_kaggle_csv(DATA)
